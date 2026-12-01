@@ -447,9 +447,11 @@ type MigrationRecord struct {
 	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	// connection_name is the name of the stored Connection this migration reads
 	// its source DSN from, live, for as long as the migration exists (see
-	// Connection) — required, every migration has one. This is a standing
-	// reference, not a one-time copy: altering the named connection takes
-	// effect on the migration's very next action, not just at create time.
+	// Connection). This is a standing reference, not a one-time copy: altering
+	// the named connection takes effect on the migration's very next action,
+	// not just at create time. Output only: it is the connection that serves
+	// source_tablegroup, resolved when the migration is created; a
+	// CreateMigrationRequest leaves it empty.
 	ConnectionName string `protobuf:"bytes,3,opt,name=connection_name,json=connectionName,proto3" json:"connection_name,omitempty"`
 	// target identifies the destination shard (database, table_group, shard).
 	// Reuses clustermetadata.ShardRef so the shard-identity vocabulary is the
@@ -462,8 +464,19 @@ type MigrationRecord struct {
 	// sequence_margin is added past each sequence's max at a direction switch.
 	// Set at create time; not currently changeable afterward.
 	SequenceMargin int64 `protobuf:"varint,7,opt,name=sequence_margin,json=sequenceMargin,proto3" json:"sequence_margin,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// source_tablegroup is the foreign tablegroup the migration imports from
+	// (created with CREATE FOREIGN TABLEGROUP ... CONNECTION). Required in a
+	// CreateMigrationRequest: it must be an active foreign tablegroup, and the
+	// target must be the default tablegroup's shard 0-inf.
+	SourceTablegroup string `protobuf:"bytes,8,opt,name=source_tablegroup,json=sourceTablegroup,proto3" json:"source_tablegroup,omitempty"`
+	// operation_id is the catalog operation of the import (a UUID). It is
+	// created with the migration, together with the routing rule that serves
+	// the default tablegroup from source_tablegroup until the import switches,
+	// and cancelled when the migration is dropped before it switches. Output
+	// only.
+	OperationId   string `protobuf:"bytes,9,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MigrationRecord) Reset() {
@@ -536,6 +549,20 @@ func (x *MigrationRecord) GetSequenceMargin() int64 {
 		return x.SequenceMargin
 	}
 	return 0
+}
+
+func (x *MigrationRecord) GetSourceTablegroup() string {
+	if x != nil {
+		return x.SourceTablegroup
+	}
+	return ""
+}
+
+func (x *MigrationRecord) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
 }
 
 // MigrationStatus is the live, observed state of a migration workflow:
@@ -2504,14 +2531,16 @@ const file_migratorservice_proto_rawDesc = "" +
 	"\x05table\x18\x01 \x01(\v2\x13.migrator.TableSpecH\x00R\x05table\x12.\n" +
 	"\x06schema\x18\x02 \x01(\v2\x14.migrator.SchemaSpecH\x00R\x06schema\x12\x12\n" +
 	"\x03all\x18\x03 \x01(\bH\x00R\x03allB\b\n" +
-	"\x06object\"\xef\x01\n" +
+	"\x06object\"\xbf\x02\n" +
 	"\x0fMigrationRecord\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12'\n" +
 	"\x0fconnection_name\x18\x03 \x01(\tR\x0econnectionName\x121\n" +
 	"\x06target\x18\x04 \x01(\v2\x19.clustermetadata.ShardRefR\x06target\x123\n" +
 	"\aobjects\x18\x06 \x01(\v2\x19.migrator.SelectionObjectR\aobjects\x12'\n" +
-	"\x0fsequence_margin\x18\a \x01(\x03R\x0esequenceMargin\"\xec\x04\n" +
+	"\x0fsequence_margin\x18\a \x01(\x03R\x0esequenceMargin\x12+\n" +
+	"\x11source_tablegroup\x18\b \x01(\tR\x10sourceTablegroup\x12!\n" +
+	"\foperation_id\x18\t \x01(\tR\voperationId\"\xec\x04\n" +
 	"\x0fMigrationStatus\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12.\n" +
 	"\x05phase\x18\x02 \x01(\x0e2\x18.migrator.MigrationPhaseR\x05phase\x12\x1d\n" +

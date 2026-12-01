@@ -23,6 +23,7 @@ import (
 
 	"github.com/multigres/multigres/go/common/backingconn"
 	"github.com/multigres/multigres/go/common/mterrors"
+	"github.com/multigres/multigres/go/services/multipooler/internal/executor"
 )
 
 // These fakes back the coordinator orchestration unit tests. They let a test drive
@@ -109,6 +110,17 @@ func (f *fakeStore) Insert(_ context.Context, m *Migration) error {
 	}
 	f.migs[m.ID] = m
 	return nil
+}
+
+// InsertIn is Insert: the fake has no transactions, and fakeCatalog runs the
+// write before it records the catalog change.
+func (f *fakeStore) InsertIn(ctx context.Context, _ executor.InternalTx, m *Migration) error {
+	return f.Insert(ctx, m)
+}
+
+// DeleteIn is Delete, as InsertIn is Insert.
+func (f *fakeStore) DeleteIn(ctx context.Context, _ executor.InternalTx, id int64) error {
+	return f.Delete(ctx, id)
 }
 
 func (f *fakeStore) Update(_ context.Context, m *Migration) error {
@@ -728,13 +740,81 @@ func (s *fakeSource) AdvanceSequences([]string, int64) error {
 }
 func (s *fakeSource) close() { s.closed++ }
 
+// testSourceTableGroup is the foreign tablegroup fakeCatalog resolves to the
+// default connection, "src".
+const testSourceTableGroup = "v2"
+
+// fakeCatalog is the catalog side of an import. It resolves testSourceTableGroup
+// (and any tablegroup in sources) to a connection, and records the imports it
+// creates and cancels. Like the real one, it runs the caller's write only once
+// its own checks pass, and keeps no catalog change when that write fails.
+type fakeCatalog struct {
+	sources    map[string]string
+	resolveErr error
+	createErr  error
+	cancelErr  error
+
+	// created maps each live import's operation id to its source; cancelled
+	// lists the operation ids cancelled, with their reasons.
+	created   map[string]string
+	cancelled []string
+	reasons   []string
+	// migrationIDs maps each created operation to its migration.
+	migrationIDs map[string]int64
+}
+
+func newFakeCatalog() *fakeCatalog {
+	return &fakeCatalog{
+		sources:      map[string]string{testSourceTableGroup: "src"},
+		created:      map[string]string{},
+		migrationIDs: map[string]int64{},
+	}
+}
+
+func (f *fakeCatalog) ResolveImportSource(_ context.Context, source string) (string, error) {
+	if f.resolveErr != nil {
+		return "", f.resolveErr
+	}
+	conn, ok := f.sources[source]
+	if !ok {
+		return "", fmt.Errorf("tablegroup %q does not exist", source)
+	}
+	return conn, nil
+}
+
+func (f *fakeCatalog) CreateImport(ctx context.Context, operationID, source string, _, migrationID int64, write func(context.Context, executor.InternalTx) error) error {
+	if f.createErr != nil {
+		return f.createErr
+	}
+	if err := write(ctx, nil); err != nil {
+		return err
+	}
+	f.created[operationID] = source
+	f.migrationIDs[operationID] = migrationID
+	return nil
+}
+
+func (f *fakeCatalog) CancelImport(ctx context.Context, operationID, reason string, write func(context.Context, executor.InternalTx) error) error {
+	if f.cancelErr != nil {
+		return f.cancelErr
+	}
+	if err := write(ctx, nil); err != nil {
+		return err
+	}
+	delete(f.created, operationID)
+	f.cancelled = append(f.cancelled, operationID)
+	f.reasons = append(f.reasons, reason)
+	return nil
+}
+
 // testCoord bundles a Coordinator wired to fakes plus handles to those fakes.
 type testCoord struct {
-	c     *Coordinator
-	store *fakeStore
-	tgt   *fakeTarget
-	src   *fakeSource
-	log   []string
+	c       *Coordinator
+	store   *fakeStore
+	tgt     *fakeTarget
+	src     *fakeSource
+	catalog *fakeCatalog
+	log     []string
 
 	// srcErr, when set, makes the source factory fail (source unreachable).
 	srcErr error
@@ -756,8 +836,8 @@ func infoOf(dsn string) *backingconn.Conn {
 
 // defaultConnID is the id of the connection newTestCoord seeds by default
 // (name "src", DSN "host=src dbname=app") — what seed() points an unset
-// Migration.ConnectionID at, and what CreateParams{ConnectionName: "src"}
-// resolves to in tests that don't need a distinct source.
+// Migration.ConnectionID at, and the connection fakeCatalog serves
+// testSourceTableGroup from, in tests that don't need a distinct source.
 const defaultConnID int64 = 1
 
 // newTestCoord builds a Coordinator backed by fakes. targetConnInfo returns a
@@ -765,7 +845,7 @@ const defaultConnID int64 = 1
 // override fake fields to steer specific branches.
 func newTestCoord(t *testing.T) *testCoord {
 	t.Helper()
-	tc := &testCoord{store: newFakeStore()}
+	tc := &testCoord{store: newFakeStore(), catalog: newFakeCatalog()}
 	// slotReady defaults to healthy: most tests exercise applySwitch/Activate/
 	// Deactivate paths that incidentally go through ensureReverseExportLink, not
 	// the reverse-link repair itself (which has its own dedicated tests below
@@ -775,6 +855,7 @@ func newTestCoord(t *testing.T) *testCoord {
 	tc.store.conns[defaultConnID] = &Connection{ID: defaultConnID, Name: "src", ConnInfo: infoOf("host=src port=5432 dbname=app user=u password=pw")}
 	c := &Coordinator{
 		store:            tc.store,
+		catalog:          tc.catalog,
 		target:           tc.tgt,
 		logger:           slog.New(slog.DiscardHandler),
 		targetConnInfo:   func(string) (string, error) { return "host=target dbname=app", nil },

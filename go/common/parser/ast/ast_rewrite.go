@@ -4253,6 +4253,16 @@ func (a *application) rewriteRefOfCreateMigrationStmt(parent Node, node *CreateM
 			return true
 		}
 	}
+	if !a.rewriteRefOfNodeList(node, node.SourceShards, func(newNode, parent Node) {
+		parent.(*CreateMigrationStmt).SourceShards = newNode.(*NodeList)
+	}) {
+		return false
+	}
+	if !a.rewriteRefOfNodeList(node, node.TargetShards, func(newNode, parent Node) {
+		parent.(*CreateMigrationStmt).TargetShards = newNode.(*NodeList)
+	}) {
+		return false
+	}
 	if !a.rewriteRefOfNodeList(node, node.Objects, func(newNode, parent Node) {
 		parent.(*CreateMigrationStmt).Objects = newNode.(*NodeList)
 	}) {

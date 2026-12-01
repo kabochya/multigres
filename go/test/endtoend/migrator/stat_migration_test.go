@@ -20,7 +20,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	clustermetadatapb "github.com/multigres/multigres/go/pb/clustermetadata"
 	migratorpb "github.com/multigres/multigres/go/pb/migrator"
 	"github.com/multigres/multigres/go/test/endtoend/shardsetup"
 	"github.com/multigres/multigres/go/test/utils"
@@ -56,14 +55,15 @@ func TestStatMigrationView(t *testing.T) {
 	mt, mtClose := migrationClient(t, primary)
 	defer mtClose()
 
+	source := createTestSource(t, ctx, setup, mt, sourceDSN(srcPort))
 	connName := createTestConnection(t, ctx, mt, sourceDSN(srcPort))
 
 	createResp, err := mt.CreateMigration(ctx, &migratorpb.CreateMigrationRequest{
 		Migration: &migratorpb.MigrationRecord{
-			Name:           "statview",
-			Target:         &clustermetadatapb.ShardRef{Database: targetDB},
-			ConnectionName: connName,
-			Objects:        objs("public.orders"),
+			Name:             "statview",
+			Target:           importTarget(targetDB),
+			SourceTablegroup: source,
+			Objects:          objs("public.orders"),
 		},
 	})
 	require.NoError(t, err)
@@ -85,8 +85,8 @@ func TestStatMigrationView(t *testing.T) {
 	require.Equal(t, "statview", string(v[1]), "migration_name")
 	require.Equal(t, connName, string(v[2]), "connection_name")
 	require.Equal(t, targetDB, string(v[3]), "migration_target.database")
-	require.Equal(t, "", string(v[4]), "migration_target.table_group (unset in this request)")
-	require.Equal(t, "", string(v[5]), "migration_target.shard (unset in this request)")
+	require.Equal(t, "default", string(v[4]), "migration_target.table_group: an import is into the default tablegroup")
+	require.Equal(t, "0-inf", string(v[5]), "migration_target.shard")
 	require.Equal(t, "CREATED", string(v[6]), "migration_phase")
 	require.Equal(t, "IMPORT", string(v[7]), "active_direction defaults to IMPORT")
 	require.Equal(t, "0", string(v[8]), "total_relations: no subscription yet")

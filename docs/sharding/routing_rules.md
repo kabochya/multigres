@@ -13,10 +13,10 @@ and fences reach gateways in the catalog snapshot, and the RPCs that set and
 read them, and how primary poolers enforce fences. Gateways don't apply rules
 yet; that comes later.
 
-No code creates an operation that moves data yet: the only operations the
-catalog primary records are tablegroup creations, so the `import` and reshard
-operations this page refers to exist only as rows a caller of these RPCs would
-have to provide.
+The operations that move data are imports, created by `CREATE MIGRATION`
+(see [Imports](#imports)). Reshards are not created by any code yet: the
+reshard operations this page refers to exist only as rows a caller of these
+RPCs would have to provide.
 
 ## Rules
 
@@ -57,6 +57,41 @@ Operations record the tablegroup they act on by catalog id
 ends `failed`. A finished operation may not change routing. While another
 operation has not finished on a tablegroup, such as its creation, no rule may
 route from or to it.
+
+## Imports
+
+An import serves a database from an external PostgreSQL, wrapped as a foreign
+tablegroup, until it switches to Multigres. `CREATE MIGRATION name FROM source
+INTO default` creates it: in one catalog write, the migrator's
+`multigres.migration` row, an operation of kind `import` in state `preparing`,
+and the rule `default/0-inf -> source/0-inf`. They commit together because an
+import's target is the default tablegroup, whose primary is the catalog
+primary, so the migration row and the catalog share one database. The
+operation's request names the source as its `tablegroup_id`, with the target
+and the id of the migration that drives it (`migration_id`); the migration row
+records the operation's id (`operation_id`).
+
+The source must be an active foreign tablegroup with its one active shard
+`0-inf`, still served by the connection the migrator resolved it to, and the
+rule is validated as any other: it is refused while `default` has registered
+tables or another unfinished operation acts on either tablegroup, so a
+database has one import at a time.
+
+`DROP MIGRATION name FORCE` cancels an import: in one catalog write, it deletes
+the migration row and the operation's rules and fences, and moves the
+operation to `failed`. Cancelling an import that is already `failed` writes
+nothing to the catalog, so a retried cancellation completes.
+
+The rule an import is created with, and its removal by a cancellation, are
+written **without fences** while the operation is still `preparing`, that is,
+until the import first switches. Fences keep two placements of the same data
+from taking writes at once while traffic moves between them; until the first
+switch the target holds no data anyone reads as the truth, only a copy in
+progress that a cancellation discards. One catalog write also cannot wait for
+the poolers to acknowledge a fence. The switch moves the operation out of
+`preparing`, after which every rule change of the import needs its fences.
+The switch itself is not implemented yet, so the migrator refuses `PHASE
+EXPORT` and a drop without `FORCE` for an import.
 
 ## Admission fences
 
@@ -200,6 +235,10 @@ changes where traffic goes as much as an insert):
 A missing fence answers `FAILED_PRECONDITION` naming the scope that isn't
 fenced. A change that is already in effect needs no fences, so a retry after
 the operation unfenced still succeeds.
+
+An import that has never switched is the exception, for the two rule
+changes it makes itself (see [Imports](#imports)); `SetRoutingRules` and
+`DeleteRoutingRules` always need the fences.
 
 Fences are part of the catalog snapshot, next to the rules.
 

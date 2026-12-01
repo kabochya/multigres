@@ -20,7 +20,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	clustermetadatapb "github.com/multigres/multigres/go/pb/clustermetadata"
 	migratorpb "github.com/multigres/multigres/go/pb/migrator"
 	"github.com/multigres/multigres/go/test/endtoend/shardsetup"
 	"github.com/multigres/multigres/go/test/utils"
@@ -103,9 +102,9 @@ func TestCreateMigrationTableResolution(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			resp, err := mt.CreateMigration(ctx, &migratorpb.CreateMigrationRequest{
 				Migration: &migratorpb.MigrationRecord{
-					Target:         &clustermetadatapb.ShardRef{Database: targetDB},
-					ConnectionName: createTestConnection(t, ctx, mt, sourceDSN(srcPort)),
-					Objects:        sel(tc.tables...),
+					Target:           importTarget(targetDB),
+					SourceTablegroup: createTestSource(t, ctx, setup, mt, sourceDSN(srcPort)),
+					Objects:          sel(tc.tables...),
 				},
 			})
 			if tc.errContains != "" {

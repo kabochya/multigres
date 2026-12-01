@@ -23,8 +23,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/multigres/multigres/go/common/backingconn"
+	"github.com/multigres/multigres/go/common/constants"
 	"github.com/multigres/multigres/go/common/mterrors"
+	mtrpcpb "github.com/multigres/multigres/go/pb/mtrpc"
 	"github.com/multigres/multigres/go/services/multipooler/internal/executor"
 )
 
@@ -38,6 +42,11 @@ type Coordinator struct {
 	store  migrationStore
 	target migrationTarget
 	logger *slog.Logger
+
+	// catalog is the catalog side of an import (see ImportCatalog). May be
+	// nil, in which case no migration can be created and a migration that has
+	// a catalog operation cannot be dropped.
+	catalog ImportCatalog
 
 	// newSource opens the external source side over the operator-supplied DSN. It is
 	// a field (defaulted to the real newSource in NewCoordinator) so unit tests can
@@ -78,9 +87,11 @@ type Coordinator struct {
 // touches the target (see the drainForImport field); pass nil to skip it.
 // releaseForExport is the synchronous serving flip run when the EXPORT cutover
 // commits (see the releaseForExport field); pass nil to leave it to the monitor.
-func NewCoordinator(qs executor.InternalQueryService, logger *slog.Logger, targetConnInfo func(database string) (string, error), drainForImport func(ctx context.Context) error, releaseForExport func(ctx context.Context) error) *Coordinator {
+// catalog is the catalog side of an import (see ImportCatalog).
+func NewCoordinator(qs executor.InternalQueryService, logger *slog.Logger, catalog ImportCatalog, targetConnInfo func(database string) (string, error), drainForImport func(ctx context.Context) error, releaseForExport func(ctx context.Context) error) *Coordinator {
 	return &Coordinator{
 		store:            NewStore(qs),
+		catalog:          catalog,
 		target:           newTarget(qs),
 		newSource:        func(ctx context.Context, src *backingconn.Conn) (migrationSource, error) { return newSource(ctx, src) },
 		logger:           logger,
@@ -333,13 +344,14 @@ func (c *Coordinator) checkConnectionOwnershipByID(ctx context.Context, connID i
 
 // CreateParams is the input to CreateMigration.
 type CreateParams struct {
-	// ConnectionName names a stored Connection (see Connection) this migration
-	// reads its source DSN from, live, for as long as it exists: altering the
-	// named connection takes effect on this migration's very next action.
-	// Required — every migration has a source connection.
-	ConnectionName string
-	TargetDatabase string
-	TargetShard    string
+	// SourceTableGroup names the foreign tablegroup the migration imports
+	// from. Required. The migration reads its source DSN, live, from the
+	// connection that serves it (see Connection) for as long as the migration
+	// exists: altering that connection takes effect on the migration's very
+	// next action.
+	SourceTableGroup string
+	TargetDatabase   string
+	TargetShard      string
 	// TargetTableGroup is the tablegroup the target shard belongs to — needed
 	// alongside TargetDatabase/TargetShard to uniquely identify a shard, since
 	// a database can have multiple tablegroups each with their own shard
@@ -374,8 +386,8 @@ type CreateParams struct {
 // reachability, wal_level, and a usable replica identity per table — so an
 // unusable source is rejected at create time rather than at start.
 func (c *Coordinator) CreateMigration(ctx context.Context, p CreateParams) (*Projection, error) {
-	if p.ConnectionName == "" {
-		return nil, errors.New("source connection is required")
+	if p.SourceTableGroup == "" {
+		return nil, errors.New("source tablegroup is required")
 	}
 	if p.TargetDatabase == "" {
 		return nil, errors.New("target database is required")
@@ -383,14 +395,28 @@ func (c *Coordinator) CreateMigration(ctx context.Context, p CreateParams) (*Pro
 	if len(p.Tables) == 0 {
 		return nil, errors.New("at least one table is required")
 	}
+	// An import's catalog operation and rule commit with the migration row,
+	// which needs the target to be the catalog shard (see ImportCatalog).
+	if p.TargetTableGroup != constants.DefaultTableGroup || p.TargetShard != constants.DefaultShard {
+		return nil, unsupportedMigration(fmt.Sprintf(
+			"migrating into %s/%s is not supported: the target must be the %s tablegroup",
+			p.TargetTableGroup, p.TargetShard, constants.DefaultTableGroup))
+	}
+	if c.catalog == nil {
+		return nil, errors.New("migrations are not available on this pooler: it does not serve the catalog")
+	}
 
-	// Resolve the named connection to its current DSN, used once, here, to
+	// The source tablegroup's connection. Its DSN is used once, here, to
 	// validate reachability — it is not what gets persisted on the row (the row
 	// references the connection live by id; see m.ConnectionID below).
-	conn, err := c.store.GetConnectionByRef(ctx, Ref{Name: p.ConnectionName})
+	connectionName, err := c.catalog.ResolveImportSource(ctx, p.SourceTableGroup)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := c.store.GetConnectionByRef(ctx, Ref{Name: connectionName})
 	if err != nil {
 		if errors.Is(err, ErrConnectionNotFound) {
-			return nil, fmt.Errorf("connection %q does not exist", p.ConnectionName)
+			return nil, fmt.Errorf("connection %q does not exist", connectionName)
 		}
 		return nil, err
 	}
@@ -402,7 +428,7 @@ func (c *Coordinator) CreateMigration(ctx context.Context, p CreateParams) (*Pro
 	// holding that source's credentials. checkConnectionOwnership masks a
 	// denial as the same "does not exist" error below, so a probing caller
 	// cannot learn whether a given connection name exists.
-	if err := c.checkConnectionOwnership(ctx, conn, p.CallerRole, fmt.Errorf("connection %q does not exist", p.ConnectionName)); err != nil {
+	if err := c.checkConnectionOwnership(ctx, conn, p.CallerRole, fmt.Errorf("connection %q does not exist", connectionName)); err != nil {
 		return nil, err
 	}
 	// Only a caller who may use the connection is told it cannot be read.
@@ -466,7 +492,7 @@ func (c *Coordinator) CreateMigration(ctx context.Context, p CreateParams) (*Pro
 	// migration.connection_id covers another process (see AddConnectionForeignKeySQL).
 	if _, err := c.store.GetConnectionByRef(ctx, Ref{ID: conn.ID}); err != nil {
 		if errors.Is(err, ErrConnectionNotFound) {
-			return nil, fmt.Errorf("connection %q does not exist", p.ConnectionName)
+			return nil, fmt.Errorf("connection %q does not exist", connectionName)
 		}
 		return nil, err
 	}
@@ -476,6 +502,8 @@ func (c *Coordinator) CreateMigration(ctx context.Context, p CreateParams) (*Pro
 		Phase:            PhaseCreated,
 		Name:             p.Name,
 		ConnectionID:     conn.ID,
+		SourceTableGroup: p.SourceTableGroup,
+		OperationID:      uuid.NewString(),
 		TargetDatabase:   p.TargetDatabase,
 		TargetShard:      p.TargetShard,
 		TargetTableGroup: p.TargetTableGroup,
@@ -490,7 +518,12 @@ func (c *Coordinator) CreateMigration(ctx context.Context, p CreateParams) (*Pro
 		// state before revoking it.
 		PublicHadConnect: true,
 	}
-	if err := c.store.Insert(ctx, m); err != nil {
+	// The row commits with the import's catalog operation and its rule, or
+	// not at all. The catalog write checks the source again under the catalog
+	// lock, so a source dropped or rebound since it was resolved above is
+	// refused.
+	if err := c.catalog.CreateImport(ctx, m.OperationID, m.SourceTableGroup, m.ConnectionID, m.ID,
+		func(ctx context.Context, tx executor.InternalTx) error { return c.store.InsertIn(ctx, tx, m) }); err != nil {
 		return nil, err
 	}
 	c.journal(ctx, m, JournalEventCreate, "")
@@ -775,10 +808,19 @@ func (c *Coordinator) DropMigration(ctx context.Context, ref Ref, opts DropOptio
 	if m.Phase == PhaseCompleting {
 		c.teardown(ctx, m, m.effectiveDirection())
 		c.journal(ctx, m, JournalEventDrop, "")
-		if err := c.store.Delete(ctx, m.ID); err != nil {
+		if err := c.deleteMigration(ctx, m); err != nil {
 			return nil, err
 		}
 		return c.project(ctx, m, nil), nil
+	}
+
+	// An import completes by switching to its target and then dropping the
+	// migration. Switching is not supported yet (see SetMigrationDirection),
+	// so an import can only be cancelled.
+	if m.OperationID != "" && !opts.Force {
+		return nil, mterrors.WithCode(mterrors.NewPgError("ERROR", mterrors.PgSSObjectNotInPrerequisiteState,
+			fmt.Sprintf("migration %q has not switched to its target and cannot be completed", m.displayName()),
+			"DROP MIGRATION ... FORCE cancels it."), mtrpcpb.Code_FAILED_PRECONDITION)
 	}
 
 	// Capture the direction while the phase still carries one — PhaseCompleting
@@ -860,10 +902,40 @@ func (c *Coordinator) DropMigration(ctx context.Context, ref Ref, opts DropOptio
 	}); err != nil {
 		c.logger.WarnContext(ctx, "append migration journal entry", "migration", m.ID, "event", string(JournalEventDrop), "error", err)
 	}
-	if err := c.store.Delete(ctx, m.ID); err != nil {
+	if err := c.deleteMigration(ctx, m); err != nil {
 		return nil, err
 	}
 	return c.project(ctx, m, nil), nil
+}
+
+// cancelledImportReason is the last error a cancelled import's catalog
+// operation ends with.
+const cancelledImportReason = "cancelled by DROP MIGRATION"
+
+// deleteMigration removes m's row, after its replication has been torn down.
+// A migration with a catalog operation is an import that has not switched
+// (only those can be dropped, see DropMigration): the row goes in one
+// transaction with the cancellation of the operation, which removes the rule
+// that serves the target from the source. If the pooler fails between the
+// teardown and this, the row and the rule remain, and dropping the migration
+// again finishes the job: the teardown is idempotent, and so is cancelling an
+// operation that is already cancelled.
+func (c *Coordinator) deleteMigration(ctx context.Context, m *Migration) error {
+	if m.OperationID == "" {
+		return c.store.Delete(ctx, m.ID)
+	}
+	if c.catalog == nil {
+		return fmt.Errorf("migration %d has a catalog operation, and this pooler does not serve the catalog", m.ID)
+	}
+	return c.catalog.CancelImport(ctx, m.OperationID, cancelledImportReason,
+		func(ctx context.Context, tx executor.InternalTx) error { return c.store.DeleteIn(ctx, tx, m.ID) })
+}
+
+// unsupportedMigration is the error for a migration shape this release does
+// not support, with the SQLSTATE a SQL client sees.
+func unsupportedMigration(message string) error {
+	return mterrors.WithCode(mterrors.NewPgError("ERROR", mterrors.PgSSFeatureNotSupported, message, ""),
+		mtrpcpb.Code_UNIMPLEMENTED)
 }
 
 // waitStreamingLocked polls until the migration reaches a caught-up streaming
@@ -1392,6 +1464,16 @@ func (c *Coordinator) SetMigrationDirection(ctx context.Context, ref Ref, target
 	if err := c.checkConnectionOwnershipByID(ctx, m.ConnectionID, opts.CallerRole, ErrNotFound); err != nil {
 		c.mu.Unlock()
 		return nil, err
+	}
+
+	// An import switches to its target by changing its routing rule under
+	// fences, which is not supported yet. The direction switch alone would
+	// make the source a read-only subscriber while the rule still sends every
+	// statement to it.
+	if target == DirectionExport && m.OperationID != "" {
+		c.mu.Unlock()
+		return nil, unsupportedMigration(fmt.Sprintf(
+			"switching migration %q to its target (PHASE EXPORT) is not supported yet", m.displayName()))
 	}
 
 	// Not-yet-started IMPORT: subsumes the old StartMigration. A CREATED (or
@@ -2383,7 +2465,11 @@ type Projection struct {
 	// ConnectionName is the name of the Connection this migration's source
 	// resolves through (see Migration.ConnectionID). Exposed to the migrator
 	// gRPC API as Migration.connection_name.
-	ConnectionName   string
+	ConnectionName string
+	// SourceTableGroup and OperationID are the foreign tablegroup the
+	// migration imports from and its catalog operation (see Migration).
+	SourceTableGroup string
+	OperationID      string
 	Phase            Phase
 	ActiveDirection  Direction
 	TargetDatabase   string
@@ -2428,6 +2514,8 @@ func (c *Coordinator) project(ctx context.Context, m *Migration, status *Subscri
 		Name:             m.Name,
 		Source:           source,
 		ConnectionName:   connectionName,
+		SourceTableGroup: m.SourceTableGroup,
+		OperationID:      m.OperationID,
 		Phase:            m.Phase,
 		ActiveDirection:  directionOf(m.Phase),
 		TargetDatabase:   m.TargetDatabase,

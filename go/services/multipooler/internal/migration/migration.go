@@ -188,6 +188,17 @@ type Migration struct {
 	Tables         []string
 	SequenceMargin int64
 
+	// SourceTableGroup is the foreign tablegroup the migration imports from,
+	// and OperationID the catalog operation (multigres.operation, kind
+	// import) that routes the target tablegroup to it until the import
+	// switches: both are set together, by a migration created from a
+	// tablegroup, and never change. ConnectionID is then the connection that
+	// serves SourceTableGroup. Both are empty for a migration created from a
+	// connection directly, before migrations named their source tablegroup;
+	// such a migration has no catalog operation.
+	SourceTableGroup string
+	OperationID      string
+
 	// OwnerRole is the PostgreSQL role the gateway's SQL client was connected
 	// as when this migration was created. Empty when created through the
 	// CLI/multiadmin path, which has no SQL-authenticated identity to stamp it
@@ -267,6 +278,14 @@ type Migration struct {
 // publication/subscription object names are derived by convention from the id
 // rather than stored, keeping the row minimal.
 
+// displayName names m in messages: its name, or its id for an unnamed one.
+func (m *Migration) displayName() string {
+	if m.Name != "" {
+		return m.Name
+	}
+	return strconv.FormatInt(m.ID, 10)
+}
+
 // PublicationName is the publication object name for a migration.
 func (m *Migration) PublicationName() string { return "mt_pub_" + strconv.FormatInt(m.ID, 10) }
 
@@ -327,11 +346,12 @@ const CreateMigrationSQL = `CREATE TABLE IF NOT EXISTS multigres.migration (
 	streaming_since TIMESTAMPTZ NULL
 )`
 
-// migrationUpgradeColumns are the columns CreateMigrationSQL gained after the
+// migrationUpgradeColumns are the columns multigres.migration gained after the
 // table first shipped. CREATE TABLE IF NOT EXISTS leaves an existing table as it
-// is, so a shard bootstrapped by an older release lacks them. Append a column
-// here when you add one to CreateMigrationSQL; it must be nullable or have a
-// default, so existing rows stay valid.
+// is, so a shard bootstrapped by an older release lacks them. The first six are
+// also in CreateMigrationSQL; that statement is now frozen
+// (TestMigrationSchemaGolden), so a new column is appended here only. It must be
+// nullable or have a default, so existing rows stay valid.
 var migrationUpgradeColumns = []tableschema.Column{
 	{Name: "owner_role", Type: "TEXT NOT NULL DEFAULT ''"},
 	{Name: "quiesce_roles", Type: "TEXT NOT NULL DEFAULT '[]'"},
@@ -339,6 +359,8 @@ var migrationUpgradeColumns = []tableschema.Column{
 	{Name: "quiesce_applied", Type: "BOOLEAN NOT NULL DEFAULT false"},
 	{Name: "quiesce_role_conn_limits", Type: "TEXT NOT NULL DEFAULT '{}'"},
 	{Name: "quiesce_roles_had_connect", Type: "TEXT NOT NULL DEFAULT '{}'"},
+	{Name: "operation_id", Type: "UUID NULL"},
+	{Name: "source_tablegroup", Type: "TEXT NULL"},
 }
 
 // AddConnectionForeignKeySQL adds the foreign key from migration.connection_id

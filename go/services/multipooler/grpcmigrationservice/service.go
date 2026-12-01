@@ -79,8 +79,15 @@ func (s *migrationService) CreateMigration(ctx context.Context, req *migratorpb.
 	if err != nil {
 		return nil, toGRPC(err)
 	}
+	// A migration names its source tablegroup; the connection that serves it
+	// is resolved from the catalog and reported back, never taken from the
+	// caller.
+	if req.GetMigration().GetConnectionName() != "" {
+		return nil, status.Error(codes.InvalidArgument,
+			"connection_name is output only: name the migration's source with source_tablegroup, a foreign tablegroup served by the connection")
+	}
 	proj, err := coord.CreateMigration(ctx, migration.CreateParams{
-		ConnectionName:   req.GetMigration().GetConnectionName(),
+		SourceTableGroup: req.GetMigration().GetSourceTablegroup(),
 		TargetDatabase:   req.GetMigration().GetTarget().GetDatabase(),
 		TargetShard:      req.GetMigration().GetTarget().GetShard(),
 		TargetTableGroup: req.GetMigration().GetTarget().GetTableGroup(),
@@ -334,9 +341,11 @@ func toGRPC(err error) error {
 // schema list, or "all".
 func migToProto(p *migration.Projection) *migratorpb.MigrationRecord {
 	return &migratorpb.MigrationRecord{
-		Id:             p.ID,
-		Name:           p.Name,
-		ConnectionName: p.ConnectionName,
+		Id:               p.ID,
+		Name:             p.Name,
+		ConnectionName:   p.ConnectionName,
+		SourceTablegroup: p.SourceTableGroup,
+		OperationId:      p.OperationID,
 		Target: &clustermetadatapb.ShardRef{
 			Database:   p.TargetDatabase,
 			TableGroup: p.TargetTableGroup,

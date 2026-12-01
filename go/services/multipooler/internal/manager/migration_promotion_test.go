@@ -58,6 +58,8 @@ func migrationRow(id string) *sqltypes.Row {
 		sqltypes.Value("2026-01-01T00:00:00Z"), // created_at
 		nil,                                    // streaming_since
 		sqltypes.Value(""),                     // owner_role
+		sqltypes.Value(""),                     // operation_id
+		sqltypes.Value(""),                     // source_tablegroup
 		sqltypes.Value(`["public.orders"]`),    // tables
 	}}
 }

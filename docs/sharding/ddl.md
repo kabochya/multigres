@@ -67,6 +67,14 @@ tablegroup and `DROP FOREIGN TABLEGROUP` a managed one (`wrong_object_type`),
 as `DROP TABLE` and `DROP FOREIGN TABLE` do. `ALTER TABLEGROUP` has no foreign
 form. See [tablegroup-operations.md](tablegroup-operations.md).
 
+A foreign tablegroup is the source of an import:
+`CREATE MIGRATION name FROM group_name INTO default` copies the external
+database into the default tablegroup, and from that statement on the routing
+rule `default/0-inf -> group_name/0-inf` serves the whole database from the
+external one until the import switches. See
+[the migration SQL interface](../migration/migrator_sql_interface.md#migrations)
+and [routing rules](routing_rules.md).
+
 A tablegroup name is a lowercase DNS label: letters, digits and hyphens,
 starting and ending with a letter or digit, at most 25 characters. The name is
 reused as a Kubernetes resource name, a pooler flag and a backup path, so it is

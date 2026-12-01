@@ -3395,9 +3395,11 @@ components:
           description: |-
             connection_name is the name of the stored Connection this migration reads
              its source DSN from, live, for as long as the migration exists (see
-             Connection) — required, every migration has one. This is a standing
-             reference, not a one-time copy: altering the named connection takes
-             effect on the migration's very next action, not just at create time.
+             Connection). This is a standing reference, not a one-time copy: altering
+             the named connection takes effect on the migration's very next action,
+             not just at create time. Output only: it is the connection that serves
+             source_tablegroup, resolved when the migration is created; a
+             CreateMigrationRequest leaves it empty.
           title: connection_name
           type: string
         id:
@@ -3414,12 +3416,29 @@ components:
         objects:
           $ref: '#/components/schemas/migrator.SelectionObject'
           title: objects
+        operationId:
+          description: |-
+            operation_id is the catalog operation of the import (a UUID). It is
+             created with the migration, together with the routing rule that serves
+             the default tablegroup from source_tablegroup until the import switches,
+             and cancelled when the migration is dropped before it switches. Output
+             only.
+          title: operation_id
+          type: string
         sequenceMargin:
           description: |-
             sequence_margin is added past each sequence's max at a direction switch.
              Set at create time; not currently changeable afterward.
           pattern: ^-?[0-9]+$
           title: sequence_margin
+          type: string
+        sourceTablegroup:
+          description: |-
+            source_tablegroup is the foreign tablegroup the migration imports from
+             (created with CREATE FOREIGN TABLEGROUP ... CONNECTION). Required in a
+             CreateMigrationRequest: it must be an active foreign tablegroup, and the
+             target must be the default tablegroup's shard 0-inf.
+          title: source_tablegroup
           type: string
         target:
           $ref: '#/components/schemas/clustermetadata.ShardRef'

@@ -63,7 +63,11 @@ ALTER TABLE multigres.migration ADD COLUMN IF NOT EXISTS quiesce_applied BOOLEAN
 
 ALTER TABLE multigres.migration ADD COLUMN IF NOT EXISTS quiesce_role_conn_limits TEXT NOT NULL DEFAULT '{}';
 
-ALTER TABLE multigres.migration ADD COLUMN IF NOT EXISTS quiesce_roles_had_connect TEXT NOT NULL DEFAULT '{}'
+ALTER TABLE multigres.migration ADD COLUMN IF NOT EXISTS quiesce_roles_had_connect TEXT NOT NULL DEFAULT '{}';
+
+ALTER TABLE multigres.migration ADD COLUMN IF NOT EXISTS operation_id UUID NULL;
+
+ALTER TABLE multigres.migration ADD COLUMN IF NOT EXISTS source_tablegroup TEXT NULL
 -- catalog shard only
 DO $fk$
 BEGIN

@@ -33,12 +33,12 @@ func TestCreateMigration_InputValidation(t *testing.T) {
 	ctx := context.Background()
 
 	_, err := tc.c.CreateMigration(ctx, CreateParams{TargetDatabase: "app", Tables: []string{"t"}})
-	require.ErrorContains(t, err, "source connection is required")
+	require.ErrorContains(t, err, "source tablegroup is required")
 
-	_, err = tc.c.CreateMigration(ctx, CreateParams{ConnectionName: "src", Tables: []string{"t"}})
+	_, err = tc.c.CreateMigration(ctx, CreateParams{SourceTableGroup: testSourceTableGroup, TargetTableGroup: "default", TargetShard: "0-inf", Tables: []string{"t"}})
 	require.ErrorContains(t, err, "target database is required")
 
-	_, err = tc.c.CreateMigration(ctx, CreateParams{ConnectionName: "src", TargetDatabase: "app"})
+	_, err = tc.c.CreateMigration(ctx, CreateParams{SourceTableGroup: testSourceTableGroup, TargetTableGroup: "default", TargetShard: "0-inf", TargetDatabase: "app"})
 	require.ErrorContains(t, err, "at least one table is required")
 }
 
@@ -46,7 +46,7 @@ func TestCreateMigration_SourceUnreachable(t *testing.T) {
 	tc := newTestCoord(t)
 	tc.srcErr = errors.New("connection refused")
 	_, err := tc.c.CreateMigration(context.Background(), CreateParams{
-		ConnectionName: "src", TargetDatabase: "app", Tables: []string{"public.orders"},
+		SourceTableGroup: testSourceTableGroup, TargetTableGroup: "default", TargetShard: "0-inf", TargetDatabase: "app", Tables: []string{"public.orders"},
 	})
 	require.ErrorContains(t, err, "connection refused")
 }
@@ -55,7 +55,7 @@ func TestCreateMigration_ValidateError(t *testing.T) {
 	tc := newTestCoord(t)
 	tc.src.validateErr = errors.New("wal_level is replica")
 	_, err := tc.c.CreateMigration(context.Background(), CreateParams{
-		ConnectionName: "src", TargetDatabase: "app", Tables: []string{"public.orders"},
+		SourceTableGroup: testSourceTableGroup, TargetTableGroup: "default", TargetShard: "0-inf", TargetDatabase: "app", Tables: []string{"public.orders"},
 	})
 	require.ErrorContains(t, err, "wal_level is replica")
 }
@@ -64,7 +64,7 @@ func TestCreateMigration_InvalidQuiesceRoleRejected(t *testing.T) {
 	tc := newTestCoord(t)
 	tc.src.checkRolesErr = errors.New("source quiesce role(s) do not exist: ghost")
 	_, err := tc.c.CreateMigration(context.Background(), CreateParams{
-		ConnectionName: "src", TargetDatabase: "app", Tables: []string{"public.orders"}, QuiesceRoles: []string{"ghost"},
+		SourceTableGroup: testSourceTableGroup, TargetTableGroup: "default", TargetShard: "0-inf", TargetDatabase: "app", Tables: []string{"public.orders"}, QuiesceRoles: []string{"ghost"},
 	})
 	require.ErrorContains(t, err, "do not exist")
 }
@@ -79,7 +79,7 @@ func TestCreateMigration_ConnectionDroppedDuringValidation(t *testing.T) {
 		require.NoError(t, tc.c.DropConnection(context.Background(), Ref{ID: defaultConnID}, "", false))
 	}
 	_, err := tc.c.CreateMigration(context.Background(), CreateParams{
-		ConnectionName: "src", TargetDatabase: "app", Tables: []string{"public.orders"},
+		SourceTableGroup: testSourceTableGroup, TargetTableGroup: "default", TargetShard: "0-inf", TargetDatabase: "app", Tables: []string{"public.orders"},
 	})
 	require.ErrorContains(t, err, `connection "src" does not exist`)
 	left, err := tc.store.List(context.Background())
@@ -91,7 +91,7 @@ func TestCreateMigration_ConnectionDroppedDuringValidation(t *testing.T) {
 // lookup is the first thing CreateMigration does, so it fails before the slow source
 // connection and validation, and again if the table vanishes while it validates.
 func TestCreateMigration_NoConnectionsTable(t *testing.T) {
-	params := CreateParams{ConnectionName: "src", TargetDatabase: "app", Tables: []string{"public.orders"}}
+	params := CreateParams{SourceTableGroup: testSourceTableGroup, TargetTableGroup: "default", TargetShard: "0-inf", TargetDatabase: "app", Tables: []string{"public.orders"}}
 
 	t.Run("fails before the source is opened", func(t *testing.T) {
 		tc := newTestCoord(t)
@@ -115,7 +115,7 @@ func TestCreateMigration_DuplicateName(t *testing.T) {
 	tc := newTestCoord(t)
 	tc.seed(&Migration{ID: 99, Name: "nightly", Phase: PhaseImporting})
 	_, err := tc.c.CreateMigration(context.Background(), CreateParams{
-		ConnectionName: "src", TargetDatabase: "app", Name: "nightly", Tables: []string{"public.orders"},
+		SourceTableGroup: testSourceTableGroup, TargetTableGroup: "default", TargetShard: "0-inf", TargetDatabase: "app", Name: "nightly", Tables: []string{"public.orders"},
 	})
 	require.ErrorContains(t, err, "already exists")
 }
@@ -124,7 +124,7 @@ func TestCreateMigration_InsertError(t *testing.T) {
 	tc := newTestCoord(t)
 	tc.store.insertErr = errors.New("disk full")
 	_, err := tc.c.CreateMigration(context.Background(), CreateParams{
-		ConnectionName: "src", TargetDatabase: "app", Tables: []string{"public.orders"},
+		SourceTableGroup: testSourceTableGroup, TargetTableGroup: "default", TargetShard: "0-inf", TargetDatabase: "app", Tables: []string{"public.orders"},
 	})
 	require.ErrorContains(t, err, "disk full")
 }
@@ -134,7 +134,7 @@ func TestCreateMigration_Success(t *testing.T) {
 	tc.src.resolved = []string{"public.orders"}
 	tc.src.validateInfo = &SourceInfo{ServerVersionNum: 170000, CanCreateSubscription: false} // warns, still ok
 	proj, err := tc.c.CreateMigration(context.Background(), CreateParams{
-		ConnectionName: "src", TargetDatabase: "app", Tables: []string{"public.orders"}, CopyData: true,
+		SourceTableGroup: testSourceTableGroup, TargetTableGroup: "default", TargetShard: "0-inf", TargetDatabase: "app", Tables: []string{"public.orders"}, CopyData: true,
 	})
 	require.NoError(t, err)
 	require.Equal(t, PhaseCreated, proj.Phase)
@@ -155,7 +155,7 @@ func TestCreateMigration_ConnectionOwnership(t *testing.T) {
 		tc.store.conns[defaultConnID].OwnerRole = "alice"
 		tc.tgt.checkConnectionOwnershipErr = errors.New("role \"mallory\" lacks privilege to use this connection")
 		_, err := tc.c.CreateMigration(context.Background(), CreateParams{
-			ConnectionName: "src", TargetDatabase: "app", Tables: []string{"public.orders"}, CallerRole: "mallory",
+			SourceTableGroup: testSourceTableGroup, TargetTableGroup: "default", TargetShard: "0-inf", TargetDatabase: "app", Tables: []string{"public.orders"}, CallerRole: "mallory",
 		})
 		require.EqualError(t, err, `connection "src" does not exist`, "must not leak that the connection exists but is merely unauthorized")
 		require.Equal(t, "mallory", tc.tgt.lastCallerRole)
@@ -168,7 +168,7 @@ func TestCreateMigration_ConnectionOwnership(t *testing.T) {
 		tc.store.conns[defaultConnID].OwnerRole = "alice"
 		tc.src.resolved = []string{"public.orders"}
 		_, err := tc.c.CreateMigration(context.Background(), CreateParams{
-			ConnectionName: "src", TargetDatabase: "app", Tables: []string{"public.orders"}, CallerRole: "alice",
+			SourceTableGroup: testSourceTableGroup, TargetTableGroup: "default", TargetShard: "0-inf", TargetDatabase: "app", Tables: []string{"public.orders"}, CallerRole: "alice",
 		})
 		require.NoError(t, err)
 	})
@@ -179,7 +179,7 @@ func TestCreateMigration_ConnectionOwnership(t *testing.T) {
 		tc.tgt.checkConnectionOwnershipErr = errors.New("would reject if called")
 		tc.src.resolved = []string{"public.orders"}
 		_, err := tc.c.CreateMigration(context.Background(), CreateParams{
-			ConnectionName: "src", TargetDatabase: "app", Tables: []string{"public.orders"},
+			SourceTableGroup: testSourceTableGroup, TargetTableGroup: "default", TargetShard: "0-inf", TargetDatabase: "app", Tables: []string{"public.orders"},
 		})
 		require.NoError(t, err)
 		require.NotContains(t, tc.log, "target.CheckConnectionOwnership")
@@ -190,7 +190,7 @@ func TestCreateMigration_ConnectionOwnership(t *testing.T) {
 		tc.tgt.checkConnectionOwnershipErr = errors.New("would reject if called")
 		tc.src.resolved = []string{"public.orders"}
 		_, err := tc.c.CreateMigration(context.Background(), CreateParams{
-			ConnectionName: "src", TargetDatabase: "app", Tables: []string{"public.orders"}, CallerRole: "mallory",
+			SourceTableGroup: testSourceTableGroup, TargetTableGroup: "default", TargetShard: "0-inf", TargetDatabase: "app", Tables: []string{"public.orders"}, CallerRole: "mallory",
 		})
 		require.NoError(t, err)
 		require.NotContains(t, tc.log, "target.CheckConnectionOwnership")

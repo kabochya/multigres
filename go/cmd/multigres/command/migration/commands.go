@@ -27,6 +27,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/multigres/multigres/go/cmd/multigres/command/admin"
+	"github.com/multigres/multigres/go/common/constants"
 	clustermetadatapb "github.com/multigres/multigres/go/pb/clustermetadata"
 	migratorpb "github.com/multigres/multigres/go/pb/migrator"
 	"github.com/multigres/multigres/go/tools/units"
@@ -108,7 +109,7 @@ func AddCreateMigrationCommand() *cobra.Command {
 		Short: "Create a table migration from a Postgres source into a Multigres target",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			f := cmd.Flags()
-			connection, _ := f.GetString("connection")
+			source, _ := f.GetString("from")
 			targetDB, _ := f.GetString("target-database")
 			targetShard, _ := f.GetString("target-shard")
 			targetTableGroup, _ := f.GetString("target-table-group")
@@ -134,9 +135,9 @@ func AddCreateMigrationCommand() *cobra.Command {
 						TableGroup: targetTableGroup,
 						Shard:      targetShard,
 					},
-					Name:           name,
-					ConnectionName: connection,
-					Objects:        objects,
+					Name:             name,
+					SourceTablegroup: source,
+					Objects:          objects,
 				},
 				Options: &migratorpb.MigrationOptions{
 					SkipSchemaCopy: skipSchemaCopy,
@@ -157,10 +158,10 @@ func AddCreateMigrationCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("admin-server", "", "Address of the multiadmin server (overrides config)")
-	cmd.Flags().String("connection", "", "name of a stored Connection to read the source from (create one first via gateway SQL CREATE CONNECTION)")
+	cmd.Flags().String("from", "", "the foreign tablegroup to import from (create it first via gateway SQL CREATE FOREIGN TABLEGROUP ... CONNECTION)")
 	cmd.Flags().String("target-database", "", "target multigres database")
-	cmd.Flags().String("target-table-group", "", "target table group (optional)")
-	cmd.Flags().String("target-shard", "", "target shard (optional)")
+	cmd.Flags().String("target-table-group", constants.DefaultTableGroup, "target table group (only the default tablegroup is supported)")
+	cmd.Flags().String("target-shard", constants.DefaultShard, "target shard (only 0-inf is supported)")
 	cmd.Flags().String("name", "", "optional migration name, unique per target database (addresses the migration in place of its id)")
 	cmd.Flags().StringSlice("tables", nil, "tables to migrate (comma-separated); use '*' for all owned tables or 'schema.*' for all owned tables in a schema")
 	cmd.Flags().Bool("copy-data", true, "run the initial COPY at subscription setup (false subscribes without a copy; target seeded out-of-band)")

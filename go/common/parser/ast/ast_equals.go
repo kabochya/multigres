@@ -3181,10 +3181,13 @@ func EqualsRefOfCreateMigrationStmt(a, b *CreateMigrationStmt) bool {
 		return false
 	}
 	return a.Name == b.Name &&
-		a.Connection == b.Connection &&
+		a.Source == b.Source &&
+		a.Target == b.Target &&
 		a.ForAllTables == b.ForAllTables &&
 		a.IfNotExists == b.IfNotExists &&
 		EqualsBaseNode(a.BaseNode, b.BaseNode) &&
+		EqualsRefOfNodeList(a.SourceShards, b.SourceShards) &&
+		EqualsRefOfNodeList(a.TargetShards, b.TargetShards) &&
 		EqualsRefOfNodeList(a.Objects, b.Objects) &&
 		EqualsRefOfNodeList(a.Options, b.Options)
 }

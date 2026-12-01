@@ -190,6 +190,41 @@ func TestStoreInsert(t *testing.T) {
 	require.Nil(t, s.cache, "Insert invalidates the cache")
 }
 
+// InsertIn and DeleteIn write in the caller's transaction, which they never
+// commit or roll back, and record the import's operation and source.
+func TestStoreInsertInAndDeleteIn(t *testing.T) {
+	s := NewStore(&fakeQS{})
+	tx := &fakeTx{}
+	ctx := context.Background()
+
+	s.cache = map[int64]*Migration{7: {ID: 7}}
+	m := &Migration{
+		ID: 1, Phase: PhaseCreated, ConnectionID: 42, TargetDatabase: "d",
+		TargetTableGroup: "default", TargetShard: "0-inf", Tables: []string{"public.orders"},
+		SourceTableGroup: "v2", OperationID: "11111111-1111-1111-1111-111111111111",
+	}
+	require.NoError(t, s.InsertIn(ctx, tx, m))
+	require.False(t, tx.committed)
+	require.False(t, tx.rolledBack)
+	require.Nil(t, s.cache, "InsertIn drops the cache")
+	require.Equal(t, insertMigrationSQL, tx.calls[0].sql)
+	args := tx.calls[0].args
+	require.Equal(t, []any{"11111111-1111-1111-1111-111111111111", "v2"}, args[len(args)-2:])
+	require.Contains(t, tx.calls[1].sql, "migration_tables")
+
+	s.cache = map[int64]*Migration{1: m}
+	require.NoError(t, s.DeleteIn(ctx, tx, 1))
+	require.Equal(t, qsArgCall{sql: deleteMigrationSQL, args: []any{int64(1)}}, tx.calls[2])
+	require.False(t, tx.committed)
+	require.Nil(t, s.cache, "DeleteIn drops the cache")
+
+	// A migration without an operation stores NULLs.
+	tx = &fakeTx{}
+	require.NoError(t, s.InsertIn(ctx, tx, &Migration{ID: 2, Phase: PhaseCreated, ConnectionID: 42}))
+	args = tx.calls[0].args
+	require.Equal(t, []any{nil, nil}, args[len(args)-2:])
+}
+
 func TestStoreInsertRejectsBadTableName(t *testing.T) {
 	qs := &fakeQS{}
 	s := NewStore(qs)
@@ -243,6 +278,8 @@ func selectRow(id int64, name, createdAt string) *sqltypes.Row {
 		sqltypes.Value(createdAt),                 // created_at
 		nil,                                       // streaming_since (NULL)
 		sqltypes.Value(""),                        // owner_role
+		sqltypes.Value(""),                        // operation_id (COALESCE '')
+		sqltypes.Value(""),                        // source_tablegroup (COALESCE '')
 		sqltypes.Value(`["public.orders"]`),       // tables
 	}}
 }
@@ -1002,25 +1039,31 @@ func createMigrationColumns(t *testing.T) map[string]string {
 // TestUpgradeColumnsAreTheColumnsAddedAfterTheOriginalTable keeps three things in step so
 // no shard's table can lack a column the store reads: every column CreateMigrationSQL has
 // beyond the original table is upgraded, with the same definition, and every column the
-// store's SELECT names is one CreateMigrationSQL creates.
+// store's SELECT names is one CreateMigrationSQL creates or an upgrade adds. CreateMigrationSQL
+// is frozen (TestMigrationSchemaGolden), so a column added since exists only as an upgrade.
 func TestUpgradeColumnsAreTheColumnsAddedAfterTheOriginalTable(t *testing.T) {
 	created := createMigrationColumns(t)
 
-	added := map[string]string{}
-	for name, definition := range created {
-		if !slices.Contains(originalMigrationColumns, name) {
-			added[name] = definition
-		}
-	}
 	upgraded := map[string]string{}
 	for _, c := range migrationUpgradeColumns {
 		upgraded[c.Name] = c.Type
 	}
-	require.Equal(t, added, upgraded,
-		"migrationUpgradeColumns must list exactly the columns CreateMigrationSQL has beyond the original table, as it defines them")
+	for name, definition := range created {
+		if slices.Contains(originalMigrationColumns, name) {
+			continue
+		}
+		require.Contains(t, upgraded, name,
+			"migrationUpgradeColumns must list every column CreateMigrationSQL has beyond the original table")
+		require.Equal(t, definition, upgraded[name], "column %s is upgraded as CreateMigrationSQL defines it", name)
+	}
+	for name := range upgraded {
+		require.NotContains(t, originalMigrationColumns, name, "column %s is in the original table", name)
+	}
 
 	for _, m := range regexp.MustCompile(`\bm\.([a-z_]+)`).FindAllStringSubmatch(selectMigrationSQL, -1) {
-		require.Contains(t, created, m[1], "selectMigrationSQL names %s, which CreateMigrationSQL does not create", m[1])
+		_, isCreated := created[m[1]]
+		_, isUpgraded := upgraded[m[1]]
+		require.True(t, isCreated || isUpgraded, "selectMigrationSQL names %s, which no shard is guaranteed to have", m[1])
 	}
 }
 

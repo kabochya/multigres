@@ -14,7 +14,11 @@
 
 package migration
 
-import "context"
+import (
+	"context"
+
+	"github.com/multigres/multigres/go/services/multipooler/internal/executor"
+)
 
 // The Coordinator collaborates with three side-effecting dependencies: the
 // migration Store (state persistence), the target (local Postgres via the admin
@@ -29,8 +33,10 @@ import "context"
 type migrationStore interface {
 	EnsureSchemaForTenure(ctx context.Context) error
 	Insert(ctx context.Context, m *Migration) error
+	InsertIn(ctx context.Context, tx executor.InternalTx, m *Migration) error
 	Update(ctx context.Context, m *Migration) error
 	Delete(ctx context.Context, id int64) error
+	DeleteIn(ctx context.Context, tx executor.InternalTx, id int64) error
 	GetByRef(ctx context.Context, ref Ref) (*Migration, error)
 	List(ctx context.Context) ([]*Migration, error)
 	InsertJournal(ctx context.Context, e *JournalEntry) error
@@ -115,3 +121,26 @@ var (
 	_ migrationTarget = (*target)(nil)
 	_ migrationSource = (*source)(nil)
 )
+
+// ImportCatalog is the catalog side of an import, which the manager serves on
+// the catalog primary. A migration from a foreign tablegroup is an import: its
+// catalog operation and the routing rule that serves the target from the
+// source are created with its migration row, and removed with it when the
+// import is cancelled, each in one transaction. CreateImport and CancelImport
+// run write, the migration row's own change, inside their catalog write, so
+// the row and the catalog commit or roll back together. That is possible
+// because an import's target is the default tablegroup, whose primary is the
+// catalog primary: both live in one database.
+type ImportCatalog interface {
+	// ResolveImportSource returns the name of the connection that serves the
+	// foreign tablegroup source, refusing a tablegroup an import cannot read
+	// from.
+	ResolveImportSource(ctx context.Context, source string) (connectionName string, err error)
+	// CreateImport creates the import operation operationID of source, served
+	// by connectionID, with its routing rule, and runs write in the same
+	// transaction.
+	CreateImport(ctx context.Context, operationID, source string, connectionID, migrationID int64, write func(context.Context, executor.InternalTx) error) error
+	// CancelImport removes the import operation's rule, moves it to failed
+	// with reason, and runs write in the same transaction.
+	CancelImport(ctx context.Context, operationID, reason string, write func(context.Context, executor.InternalTx) error) error
+}
