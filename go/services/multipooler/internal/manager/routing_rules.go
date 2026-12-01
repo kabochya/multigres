@@ -51,6 +51,10 @@ const (
 // only kind that may route the default tablegroup (see validateRuleChange).
 const importOperationKind = "import"
 
+// importStatePreparing is the state an import operation is created in and
+// keeps until it first switches traffic to its target.
+const importStatePreparing = "preparing"
+
 // The multigres.operation states of an operation that has finished, whatever
 // its kind. A cancelled operation ends failed.
 const (
@@ -143,6 +147,12 @@ type routingRuleChange struct {
 	operationID            string
 	rules                  []shardRuleSpec
 	expectedRoutingVersion int64
+
+	// unswitchedImport asks for the change to be made without fences, which
+	// is allowed only while the operation is an import that has never
+	// switched (see unfencedImportChange). Only the import's own catalog
+	// writes set it (import_operations.go); the rule RPCs never do.
+	unswitchedImport bool
 }
 
 // routingRulePlan is what a validated change writes.
@@ -207,14 +217,37 @@ func planRoutingRuleChange(cat *routingCatalog, change routingRuleChange) (routi
 		return routingRulePlan{}, err
 	}
 	// Removing a rule changes where traffic goes as much as inserting one.
-	if err := cat.checkRuleFences(change.operationID, removed, insert); err != nil {
-		return routingRulePlan{}, err
+	if !cat.unfencedImportChange(change) {
+		if err := cat.checkRuleFences(change.operationID, removed, insert); err != nil {
+			return routingRulePlan{}, err
+		}
 	}
 
 	return routingRulePlan{
 		insert:        insert,
 		bumpPlanEpoch: cat.needsPlanEpochBump(removed) || cat.needsPlanEpochBump(insert),
 	}, nil
+}
+
+// unfencedImportChange reports whether change may skip checkRuleFences: it
+// asks to (unswitchedImport), and its operation is an import that has never
+// switched, still in importStatePreparing.
+//
+// Fences keep two placements of the same data from accepting writes at once
+// while traffic moves between them. Until an import first switches, its
+// target holds no data anyone reads as the truth: the rule sends the whole
+// database to the source, and the target is at most a copy in progress, which
+// a cancelled import discards. So the rule an import writes when it is
+// created, and the removal of that rule when the import is cancelled before
+// it ever switched, move traffic away from, or back to, a placement whose
+// data does not matter, and need no fences. Raising fences also needs the
+// poolers to acknowledge them, which one catalog write cannot wait for.
+//
+// The switch moves the operation out of importStatePreparing; from then on
+// every rule change of the import needs its fences, like any other.
+func (cat *routingCatalog) unfencedImportChange(change routingRuleChange) bool {
+	op := cat.operation
+	return change.unswitchedImport && op != nil && op.kind == importOperationKind && op.state == importStatePreparing
 }
 
 // canonicalOperationID returns id in the form the catalog reads operation ids

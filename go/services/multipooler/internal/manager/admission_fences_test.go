@@ -454,6 +454,51 @@ func TestPlanRoutingRuleChange_RemovedRulesNeedFences(t *testing.T) {
 	})
 }
 
+// An import that has never switched writes its rule, and has it removed by a
+// cancellation, without fences, when its own catalog write asks for that; no
+// other change skips them.
+func TestPlanRoutingRuleChange_UnswitchedImportNeedsNoFences(t *testing.T) {
+	unswitched := func(c routingRuleChange) routingRuleChange {
+		c.unswitchedImport = true
+		return c
+	}
+	create := change(importOp, spec("default", "srctg", "0-inf"))
+
+	t.Run("create and cancel before the switch", func(t *testing.T) {
+		plan, err := planRoutingRuleChange(fenced(), unswitched(create))
+		require.NoError(t, err)
+		assert.Len(t, plan.insert, 1)
+
+		cat := fenced()
+		cat.rules = []routingRule{shardRule(importOp, tgDefault, tgSrc, shardSrc)}
+		plan, err = planRoutingRuleChange(cat, unswitched(change(importOp)))
+		require.NoError(t, err)
+		assert.Empty(t, plan.insert)
+	})
+	t.Run("the rule RPCs still need fences", func(t *testing.T) {
+		_, err := planRoutingRuleChange(fenced(), create)
+		requireRoutingCode(t, err, mtrpcpb.Code_FAILED_PRECONDITION, "is not fenced")
+	})
+	t.Run("an import that has switched needs fences", func(t *testing.T) {
+		cat := fenced()
+		cat.operation = &routingOperation{kind: importOperationKind, state: "switched"}
+		_, err := planRoutingRuleChange(cat, unswitched(create))
+		requireRoutingCode(t, err, mtrpcpb.Code_FAILED_PRECONDITION, "is not fenced")
+	})
+	t.Run("an operation of another kind needs fences", func(t *testing.T) {
+		cat := fenced()
+		cat.operation = &routingOperation{kind: "reshard", state: importStatePreparing}
+		_, err := planRoutingRuleChange(cat, unswitched(change(importOp, spec("commerce", "srctg", "0-inf"))))
+		requireRoutingCode(t, err, mtrpcpb.Code_FAILED_PRECONDITION, "is not fenced")
+	})
+	t.Run("everything else is still checked", func(t *testing.T) {
+		cat := fenced()
+		cat.defaultTableCount = 1
+		_, err := planRoutingRuleChange(cat, unswitched(create))
+		requireRoutingCode(t, err, mtrpcpb.Code_FAILED_PRECONDITION, "registered tables")
+	})
+}
+
 // A change whose result already holds needs no fence, so a retry after the
 // operation unfenced still succeeds.
 func TestPlanRoutingRuleChange_NoopNeedsNoFences(t *testing.T) {
